@@ -1,10 +1,22 @@
-"""ForgetMeNot v3.3 - Raspberry Pi Pico W / Pico 2 W (integriertes WLAN).
+"""ForgetMeNot v3.6 - Raspberry Pi Pico W / Pico 2 W (integriertes WLAN).
 
 Hardware: Motor ueber externe Treiberschaltung an GP14/GP15; Taster GP17.
 ESP-01S und UART-Leitungen GP0/GP1 entfallen.
 10-kOhm-Trimmpoti: Endanschluesse 3V3 (Pin 36) und GND (Pin 33),
 Schleifer GP26/ADC0 (Pin 31). Niemals 5 V am ADC anschliessen.
 Poti-Regelung live waehrend des Spiels; PWM weiterhin 20 Hz.
+Debug-Taster GP22 (Pin 29) nach GND (Pin 28), Schliesskontakt:
+jeder entprellte Tastendruck wechselt TEST/NORMAL.
+Letzter aktiver Modus wird in debug.mode gespeichert; Standard TEST.
+Beim Einschalten gedrueckt halten erzwingt TEST.
+Umschaltung ohne Neustart, erst nach Ende eines laufenden Spiels.
+Onboard-LED:
+  langsam blinkend = WLAN/IRC offline bzw. Aufbau/Setup
+  Dauerlicht = NORMAL und IRC spielbereit
+  Doppelblinken = TEST und IRC spielbereit
+  schnell blinkend = Motor laeuft (in beiden Modi)
+  aus = Programm beendet / keine Versorgung
+LED wird nur im Hauptprogramm angesteuert, niemals im Motor-Timer.
 Eine Spieluhr spielt ausschliesslich bei aktiver IRC-Verbindung.
 
 Hinweis: Der Schluessel des WLAN-Tresors wird aus der Pico-UID abgeleitet.
@@ -29,13 +41,13 @@ try:
 except ImportError:
     import hashlib
 
-DEBUG = 1                      # 1: isolierter Test, 0: Normalbetrieb
-PLAY_COMMAND = 'dontplay' if DEBUG else 'play'
-STOP_COMMAND = 'dontstop' if DEBUG else 'stop' 
+DEBUG_PIN = 22                 # Pull-up, Taster schliesst nach GND
+DEBUG_MODE_FILE = "debug.mode"
+DEBUG_DEBOUNCE_MS = 50
 IRC_HOST = 'irc.oftc.net'
 IRC_PORT = 6667                  # Kompatibel mit vorhandenen Spieluhren
-IRC_CHANNEL = "#forgetmenot"
-IRC_CHANNEL_KEY = "tdtgo.im"    # Kanalpasswort, KEIN Authentifizierungsschluessel
+IRC_CHANNEL = "#"
+IRC_CHANNEL_KEY = ""    # Kanalpasswort, KEIN Authentifizierungsschluessel
 MOTOR_USE_POTI = True          # False: fester MOTOR_SPEED, auch ohne Poti
 MOTOR_SPEED = 0.108            # fester Tastgrad (Fallback)
 MOTOR_MIN_SPEED = 0.05         # Linksanschlag: 5 %
@@ -275,9 +287,115 @@ class DebouncedButton:
         return False
 
 
+class DebugButton:
+    """Ein Tastendruck wechselt den Modus, Freigabe ermoeglicht den naechsten."""
+    def __init__(self):
+        self.pin = Pin(DEBUG_PIN, Pin.IN, Pin.PULL_UP)
+        self.raw = self.pin.value()
+        self.stable = self.raw
+        self.changed = now()
+        self.saved_mode = self.load_mode()
+        # Beim Einschalten gedrueckt halten: TEST erzwingen, nicht toggeln.
+        self.requested = True if self.raw == 0 else self.saved_mode
+
+    @staticmethod
+    def load_mode():
+        try:
+            with open(DEBUG_MODE_FILE, 'r') as fh:
+                return fh.read().strip() != 'NORMAL'
+        except OSError:
+            return True
+
+    def read(self):
+        value = self.pin.value()
+        if value != self.raw:
+            self.raw = value
+            self.changed = now()
+        if self.raw != self.stable and elapsed(self.changed) >= DEBUG_DEBOUNCE_MS:
+            self.stable = self.raw
+            if self.stable == 0:
+                self.requested = not self.requested
+        return self.requested
+
+    def save_mode(self, debug):
+        # Nur bei tatsaechlich uebernommenem Modus in den Flash schreiben.
+        if self.saved_mode == debug:
+            return
+        try:
+            with open(DEBUG_MODE_FILE + '.tmp', 'w') as fh:
+                fh.write('TEST' if debug else 'NORMAL')
+            try:
+                os.rename(DEBUG_MODE_FILE + '.tmp', DEBUG_MODE_FILE)
+            except OSError:
+                try:
+                    os.remove(DEBUG_MODE_FILE)
+                except OSError:
+                    pass
+                os.rename(DEBUG_MODE_FILE + '.tmp', DEBUG_MODE_FILE)
+            self.saved_mode = debug
+        except OSError as err:
+            print('Debug-Modus nicht gespeichert:', type(err).__name__)
+
+
+class StatusLED:
+    """Onboard-LED des Pico W/2 W, nichtblockierende Blinkmuster."""
+    def __init__(self):
+        self.state = 'off'
+        self.changed = now()
+        self.last_value = None
+        self.last_error = None
+        try:
+            self.pin = Pin('LED', Pin.OUT)
+        except (OSError, ValueError, TypeError):
+            self.pin = None
+            print('Onboard-LED nicht verfuegbar')
+        self.tick('offline')
+
+    def tick(self, state=None):
+        if state is not None and state != self.state:
+            self.state = state
+            self.changed = now()
+        if self.pin is None:
+            return
+        phase = elapsed(self.changed)
+        if self.state == 'normal':
+            value = 1
+        elif self.state == 'offline':
+            value = int(phase % 1000 < 500)
+        elif self.state == 'playing':
+            value = int(phase % 250 < 125)
+        elif self.state == 'debug':
+            pos = phase % 1200
+            value = int(pos < 120 or 240 <= pos < 360)
+        else:
+            value = 0
+        if value == self.last_value:
+            return
+        # Eine temporaere Stoerung der WLAN-LED soll den Motor/IRC
+        # nicht beeinflussen. Bei Fehlern mit kleinem Abstand erneut versuchen.
+        if self.last_error is not None and elapsed(self.last_error) < 250:
+            return
+        try:
+            self.pin.value(value)
+            self.last_value = value
+            self.last_error = None
+        except (OSError, ValueError):
+            self.last_value = None
+            self.last_error = now()
+
+    def pause(self, duration_ms):
+        """Wartet mit weiterhin aktiver Statusanzeige, ohne IRQ-Callback."""
+        started = now()
+        while elapsed(started) < duration_ms:
+            self.tick()
+            utime.sleep_ms(min(40, max(1, duration_ms - elapsed(started))))
+        self.tick()
+
+
 class PicoWiFi:
     """Native WLAN/TCP-Implementierung als Ersatz fuer ESP-AT."""
-    def __init__(self):
+    def __init__(self, status_led):
+        self.status_led = status_led
         self.wlan = network.WLAN(network.WLAN.IF_STA)
         self.sock = None
         self.on_data = None
@@ -289,7 +407,7 @@ class PicoWiFi:
         self.wifi_connected = False
         # Neustart des WLAN-Interfaces bei jedem Verbindungsversuch.
         self.wlan.active(False)
-        utime.sleep_ms(200)
+        self.status_led.pause(200)
         self.wlan.active(True)
         # Fuer moeglichst stabile laufende IRC-Verbindung.
         try:
@@ -307,7 +425,7 @@ class PicoWiFi:
             if status in (network.STAT_WRONG_PASSWORD, network.STAT_NO_AP_FOUND,
                           network.STAT_CONNECT_FAIL):
                 break
-            utime.sleep_ms(200)
+            self.status_led.pause(200)
         print('WLAN-Verbindung gescheitert; Status:', self.wlan.status())
         self.wlan.active(False)
         return False
@@ -332,6 +450,7 @@ class PicoWiFi:
 
     def tcp_close(self):
         self.tcp_connected = False
+        self.status_led.tick("offline")
         if self.sock is not None:
             try:
                 self.sock.close()
@@ -385,9 +504,13 @@ class PicoWiFi:
 
 
 class IRCClient:
-    def __init__(self, esp, motor):
+    def __init__(self, esp, motor, debug_button):
         self.esp = esp
         self.motor = motor
+        self.debug_button = debug_button
+        self.debug = None
+        self.play_command = 'dontplay'
+        self.stop_command = 'dontstop' 
         self.nick = DEVICE_NAME
         self.buf = bytearray()
         self.lines = []
@@ -404,6 +527,33 @@ class IRCClient:
         # 20-s-Sicherheits-Timer (auch nach empfangenem play).
         self.local_play_started = None
         self.esp.on_data = self._receive
+        self.status_led = self.esp.status_led
+        self.update_mode()
+        self.refresh_status()
+
+    def update_mode(self):
+        debug = self.debug_button.read()
+        if debug == self.debug:
+            return
+        # Eine laufende lokale oder entfernte Wiedergabe bleibt im alten
+        # Modus. Insbesondere muss ihr STOP zum alten PLAY passen.
+        if self.motor.running or self.local_play_started is not None:
+            return
+        self.debug = debug
+        self.play_command = 'dontplay' if debug else 'play'
+        self.stop_command = 'dontstop' if debug else 'stop'
+        self.debug_button.save_mode(debug)
+        print('IRC-Modus:', 'TEST' if debug else 'NORMAL')
+
+    def refresh_status(self):
+        if not self.online():
+            self.status_led.tick('offline')
+        elif self.motor.running:
+            self.status_led.tick('playing')
+        elif self.debug:
+            self.status_led.tick('debug')
+        else:
+            self.status_led.tick('normal')
 
     def _receive(self, link, data):
         if link != 0:
@@ -428,10 +578,12 @@ class IRCClient:
         if not self.esp.send(line + '\r\n'):
             self.joined = False
             self.motor.stop()
+            self.refresh_status()
             return False
         return True
 
     def process(self):
+        self.update_mode()
         self.esp.poll()
         if not self.esp.tcp_connected or not self.esp.wifi_connected:
             self.joined = False
@@ -476,9 +628,9 @@ class IRCClient:
                 if payload.startswith(':'):
                     payload = payload[1:]
                 if self.online() and sender and sender.lower() != self.nick.lower() and target.lower() == IRC_CHANNEL.lower():
-                    if payload == PLAY_COMMAND:
+                    if payload == self.play_command:
                         self.motor.start()
-                    elif payload == STOP_COMMAND:
+                    elif payload == self.stop_command:
                         self.motor.stop()
                         self.local_play_started = None
 
@@ -486,6 +638,7 @@ class IRCClient:
             self.motor.update_speed()
         else:
             self.motor.stop()
+        self.refresh_status()
 
     def online(self):
         return (self.verified and self.joined and self.esp.tcp_connected and self.esp.wifi_connected
@@ -582,7 +735,8 @@ def form_data(body):
 
 class SetupPortal:
     """Offenes temporaeres WLAN-Portal zur Einrichtung (ohne Passwort)."""
-    def __init__(self):
+    def __init__(self, status_led):
+        self.status_led = status_led
         self.ap = network.WLAN(network.WLAN.IF_AP)
         self.server = None
 
@@ -646,7 +800,7 @@ small{color:#777}</style></head><body><main><h2>WLAN-Setup</h2><small>''' + DEVI
             self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind(('0.0.0.0', 80))
             self.server.listen(1)
-            self.server.settimeout(1)
+            self.server.settimeout(0.1)
         except Exception as err:
             print('Setup-AP konnte nicht gestartet werden:', type(err).__name__, err)
             self.close()
@@ -670,6 +824,7 @@ small{color:#777}</style></head><body><main><h2>WLAN-Setup</h2><small>''' + DEVI
     def run(self):
         try:
             while True:
+                self.status_led.tick('offline')
                 try:
                     client, _ = self.server.accept()
                 except OSError:
@@ -702,14 +857,14 @@ small{color:#777}</style></head><body><main><h2>WLAN-Setup</h2><small>''' + DEVI
                 finally:
                     client.close()
                 if restart:
-                    utime.sleep_ms(700)
+                    self.status_led.pause(700)
                     machine.reset()
         finally:
             self.close()
 
 
-def session(wifi, motor):
-    irc = IRCClient(wifi, motor)
+def session(wifi, motor, debug_button):
+    irc = IRCClient(wifi, motor, debug_button)
     if not irc.connect():
         motor.stop()
         wifi.tcp_close()
@@ -727,8 +882,8 @@ def session(wifi, motor):
             motor.stop()
             print('20 Sekunden abgelaufen - Motor aus')
             if irc.online():
-                if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, STOP_COMMAND)):
-                    print('IRC -> %s (20 s)' % STOP_COMMAND)
+                if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, irc.stop_command)):
+                    print('IRC -> %s (20 s)' % irc.stop_command)
                 else:
                     print('IRC-stop konnte nicht gesendet werden')
 
@@ -737,33 +892,39 @@ def session(wifi, motor):
             break
         if button.pressed():
             # Jede lokale Aktion braucht zuerst eine FRISCHE Server-Bestaetigung.
+            mode_before = irc.debug
             if irc.probe():
+                irc.update_mode()
+                if mode_before != irc.debug:
+                    print('Modus geaendert - Taster erneut druecken')
+                    continue
                 if motor.running:
                     # Ein zweiter Tastendruck stoppt wie bisher vorzeitig.
                     motor.stop()
                     irc.local_play_started = None
-                    if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, STOP_COMMAND)):
-                        print('IRC -> %s (Taster)' % STOP_COMMAND)
+                    if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, irc.stop_command)):
+                        print('IRC -> %s (Taster)' % irc.stop_command)
                 else:
-                    if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, PLAY_COMMAND)) and irc.online():
+                    if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, irc.play_command)) and irc.online():
                         motor.start()
                         irc.local_play_started = now()
-                        print('IRC -> %s (Taster)' % PLAY_COMMAND)
+                        print('IRC -> %s (Taster)' % irc.play_command)
                 last_probe = now()
         if elapsed(last_probe) >= 30000:
             if not irc.probe():
                 break
             last_probe = now()
+        irc.refresh_status()
         utime.sleep_ms(15)
     motor.stop()
     wifi.tcp_close()
     print('IRC offline - Motor gesperrt')
 
 
-def run_setup_portal():
+def run_setup_portal(status_led):
     # Einrichtungs-WLAN ist offen, wie bei der bisherigen Version.
     # Der Server laeuft bis zur Eingabe neuer Zugangsdaten.
-    portal = SetupPortal()
+    portal = SetupPortal(status_led)
     if portal.setup():
         portal.run()  # Nach erfolgreicher Eingabe: machine.reset()
     else:
@@ -772,16 +933,17 @@ def run_setup_portal():
 
 def main():
     motor = Motor()
+    status_led = StatusLED()
     try:
+        debug_button = DebugButton()
         migrate_old_wifi()
-        wifi = PicoWiFi()
+        wifi = PicoWiFi(status_led)
         creds = load_wifi()
         if creds is None:
             print('Keine WLAN-Zugangsdaten. Setup fuer', DEVICE_NAME)
-            run_setup_portal()
+            run_setup_portal(status_led)
             return
-        print('ForgetMeNot v3.3:', DEVICE_NAME)
-        print('IRC-Modus:', 'TEST' if DEBUG else 'NORMAL')
+        print('ForgetMeNot v3.6:', DEVICE_NAME)
         print('Motorregelung:', 'Poti GP26' if MOTOR_USE_POTI else 'Festwert')
         wifi_failures = 0
         while True:
@@ -789,7 +951,7 @@ def main():
             try:
                 if wifi.connect_wifi(creds[0], creds[1]):
                     wifi_failures = 0
-                    session(wifi, motor)
+                    session(wifi, motor, debug_button)
                 else:
                     wifi_failures += 1
                     print('WLAN nicht erreichbar (%d/%d).' %
@@ -802,15 +964,16 @@ def main():
                         wifi.tcp_close()
                         wifi.wlan.active(False)
                         print('Oeffne offenes WLAN zur Neukonfiguration.')
-                        run_setup_portal()
+                        run_setup_portal(status_led)
                         wifi_failures = 0
             except Exception as err:
                 print('Verbindungsfehler:', type(err).__name__, err)
             motor.stop()
             wifi.tcp_close()
-            utime.sleep_ms(RETRY_MS)
+            status_led.pause(RETRY_MS)
     finally:
         motor.stop()
+        status_led.tick('off')
 
 
 if __name__ == '__main__':
