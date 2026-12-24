@@ -1,4 +1,4 @@
-"""ForgetMeNot v3 - Raspberry Pi Pico W / Pico 2 W (integriertes WLAN).
+"""ForgetMeNot v3.2 - Raspberry Pi Pico W / Pico 2 W (integriertes WLAN).
 
 Hardware: Motor ueber externe Treiberschaltung an GP14/GP15; Taster GP17.
 ESP-01S und UART-Leitungen GP0/GP1 entfallen.
@@ -26,16 +26,19 @@ try:
 except ImportError:
     import hashlib
 
+DEBUG = 1
+PLAY = 'dontplay' if DEBUG else 'play'
 
 IRC_HOST = 'irc.oftc.net'
 IRC_PORT = 6667                  # Kompatibel mit vorhandenen Spieluhren
-IRC_CHANNEL = "#forgetmenot"
-IRC_CHANNEL_KEY = ""    # Kanalpasswort, KEIN Authentifizierungsschluessel
-MOTOR_SPEED = 0.089            # unveraenderter Motor-Tastgrad
+IRC_CHANNEL = "#YOURCHANNEL"
+IRC_CHANNEL_KEY = "YOURPW"    # Kanalpasswort, KEIN Authentifizierungsschluessel
+MOTOR_SPEED = 0.108           # unveraenderter Motor-Tastgrad
 MOTOR_TIME_MS = 20000
 WIFI_FILE = 'wifi.sec'
 OLD_WIFI_FILE = 'credentials.txt'
 RETRY_MS = 5000
+WIFI_SETUP_AFTER_FAILURES = 2  # Falls das bisherige WLAN nicht mehr erreichbar ist
 
 
 def now():
@@ -346,6 +349,10 @@ class IRCClient:
         self.ping_token = None
         self.pong_seen = False
         self.last_pong = now()
+        # Nur der Pico, dessen Taster den Start ausloeste, sendet
+        # nach 20 s das IRC-stop. Alle Motoren besitzen einen lokalen
+        # 20-s-Sicherheits-Timer (auch nach empfangenem play).
+        self.local_play_started = None
         self.esp.on_data = self._receive
 
     def _receive(self, link, data):
@@ -423,6 +430,7 @@ class IRCClient:
                         self.motor.start()
                     elif payload == 'stop':
                         self.motor.stop()
+                        self.local_play_started = None
 
     def online(self):
         return (self.verified and self.joined and self.esp.tcp_connected and self.esp.wifi_connected
@@ -654,6 +662,21 @@ def session(wifi, motor):
     button = DebouncedButton()
     last_probe = now()
     while irc.online():
+        # Der Hardware-Timer des Motors setzt nur die PWM auf Null.
+        # IRC-Nachrichten duerfen NICHT aus dem Timer-Callback versendet
+        # werden. Hier im Hauptprogramm folgt nach 20 s das IRC-stop.
+        # Vor dem Verarbeiten neuer play-Nachrichten auf die Zeit pruefen.
+        if (irc.local_play_started is not None
+                and elapsed(irc.local_play_started) >= MOTOR_TIME_MS):
+            irc.local_play_started = None
+            motor.stop()
+            print('20 Sekunden abgelaufen - Motor aus')
+            if irc.online():
+                if irc.send_line('PRIVMSG %s :stop' % IRC_CHANNEL):
+                    print('IRC -> stop (20 s)')
+                else:
+                    print('IRC-stop konnte nicht gesendet werden')
+
         irc.process()
         if not irc.online():
             break
@@ -661,11 +684,16 @@ def session(wifi, motor):
             # Jede lokale Aktion braucht zuerst eine FRISCHE Server-Bestaetigung.
             if irc.probe():
                 if motor.running:
+                    # Ein zweiter Tastendruck stoppt wie bisher vorzeitig.
+                    motor.stop()
+                    irc.local_play_started = None
                     if irc.send_line('PRIVMSG %s :stop' % IRC_CHANNEL):
-                        motor.stop()
+                        print('IRC -> stop (Taster)')
                 else:
-                    if irc.send_line('PRIVMSG %s :play' % IRC_CHANNEL) and irc.online():
+                    if irc.send_line('PRIVMSG %s :%s' % (IRC_CHANNEL, PLAY)) and irc.online():
                         motor.start()
+                        irc.local_play_started = now()
+                        print('IRC -> play (Taster)')
                 last_probe = now()
         if elapsed(last_probe) >= 30000:
             if not irc.probe():
@@ -677,6 +705,16 @@ def session(wifi, motor):
     print('IRC offline - Motor gesperrt')
 
 
+def run_setup_portal():
+    # Einrichtungs-WLAN ist offen, wie bei der bisherigen Version.
+    # Der Server laeuft bis zur Eingabe neuer Zugangsdaten.
+    portal = SetupPortal()
+    if portal.setup():
+        portal.run()  # Nach erfolgreicher Eingabe: machine.reset()
+    else:
+        print('Setup-Hotspot konnte nicht gestartet werden.')
+
+
 def main():
     motor = Motor()
     try:
@@ -685,18 +723,30 @@ def main():
         creds = load_wifi()
         if creds is None:
             print('Keine WLAN-Zugangsdaten. Setup fuer', DEVICE_NAME)
-            portal = SetupPortal()
-            if portal.setup():
-                portal.run()
+            run_setup_portal()
             return
-        print('ForgetMeNot v3:', DEVICE_NAME)
+        print('ForgetMeNot v3.2:', DEVICE_NAME)
+        wifi_failures = 0
         while True:
             motor.stop()
             try:
                 if wifi.connect_wifi(creds[0], creds[1]):
+                    wifi_failures = 0
                     session(wifi, motor)
                 else:
-                    print('WLAN offline; erneuter Verbindungsversuch.')
+                    wifi_failures += 1
+                    print('WLAN nicht erreichbar (%d/%d).' %
+                          (wifi_failures, WIFI_SETUP_AFTER_FAILURES))
+                    if wifi_failures >= WIFI_SETUP_AFTER_FAILURES:
+                        # Bei unbrauchbaren gespeicherten WLAN-Daten
+                        # automatisch das offene Konfigurations-WLAN anbieten.
+                        # Die alten Zugangsdaten bleiben bis zur Neueingabe erhalten.
+                        motor.stop()
+                        wifi.tcp_close()
+                        wifi.wlan.active(False)
+                        print('Oeffne offenes WLAN zur Neukonfiguration.')
+                        run_setup_portal()
+                        wifi_failures = 0
             except Exception as err:
                 print('Verbindungsfehler:', type(err).__name__, err)
             motor.stop()
