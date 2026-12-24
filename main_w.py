@@ -1,27 +1,42 @@
-"""ForgetMeNot v3.6 - Raspberry Pi Pico W / Pico 2 W (integriertes WLAN).
+"""ForgetMeNot v3.6 - Raspberry Pi Pico W / Pico 2 W (integrated WIFI).
 
-Hardware: Motor ueber externe Treiberschaltung an GP14/GP15; Taster GP17.
-ESP-01S und UART-Leitungen GP0/GP1 entfallen.
-10-kOhm-Trimmpoti: Endanschluesse 3V3 (Pin 36) und GND (Pin 33),
-Schleifer GP26/ADC0 (Pin 31). Niemals 5 V am ADC anschliessen.
-Poti-Regelung live waehrend des Spiels; PWM weiterhin 20 Hz.
-Debug-Taster GP22 (Pin 29) nach GND (Pin 28), Schliesskontakt:
-jeder entprellte Tastendruck wechselt TEST/NORMAL.
-Letzter aktiver Modus wird in debug.mode gespeichert; Standard TEST.
-Beim Einschalten gedrueckt halten erzwingt TEST.
-Umschaltung ohne Neustart, erst nach Ende eines laufenden Spiels.
-Onboard-LED:
-  langsam blinkend = WLAN/IRC offline bzw. Aufbau/Setup
-  Dauerlicht = NORMAL und IRC spielbereit
-  Doppelblinken = TEST und IRC spielbereit
-  schnell blinkend = Motor laeuft (in beiden Modi)
-  aus = Programm beendet / keine Versorgung
-LED wird nur im Hauptprogramm angesteuert, niemals im Motor-Timer.
-Eine Spieluhr spielt ausschliesslich bei aktiver IRC-Verbindung.
+Hardware: Motor controlled via an external motor driver connected to
+GP14/GP15; play button connected to GP17.
+The ESP-01S module and UART connections GP0/GP1 are no longer required.
 
-Hinweis: Der Schluessel des WLAN-Tresors wird aus der Pico-UID abgeleitet.
-Die Datei enthaelt keinen Klartext; gegen physische Angreifer mit Zugriff
-auf den Pico ist dies OHNE Secure Element kein vollwertiger Geheimnisschutz.
+10 kOhm trimmer potentiometer:
+End terminals connected to 3V3 (Pin 36) and GND (Pin 33),
+wiper connected to GP26/ADC0 (Pin 31).
+Never apply 5 V to the ADC input.
+Motor speed can be adjusted while playing; PWM frequency remains at 20 Hz.
+
+Debug push button connected between GP22 (Pin 29) and GND (Pin 28),
+using a normally open contact.
+Each debounced button press toggles between TEST and NORMAL mode.
+The last active mode is stored in debug.mode; the default is TEST.
+Holding the button down during power-up forces TEST mode.
+Mode switching does not require a restart and takes effect after
+the current playback has finished.
+
+Onboard LED:
+  Slow blinking = Wi-Fi/IRC offline, connecting or setup mode
+  Steady light = NORMAL mode, connected to IRC and ready to play
+  Double blinking = TEST/DEBUG mode, connected to IRC and ready to play,
+                    without controlling other devices
+  Fast blinking = Motor running (in both modes)
+  Off = Program stopped / no power
+
+The LED is controlled exclusively by the main program,
+never by the motor timer callback.
+
+A music box can only play when an active IRC connection is established.
+
+Security note:
+The Wi-Fi credential vault encryption key is derived from the Pico's
+unique device ID (UID).
+The file does not contain plaintext credentials. However, without a
+secure element, this approach does not provide complete protection
+against attackers with physical access to the Pico.
 """
 
 import os
