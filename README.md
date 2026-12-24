@@ -1,10 +1,38 @@
-# forgetmenot
+## How ForgetMeNot works
 
-It is a toy that does something at the touch of a button, in this case a Raspberry Pi Pico plays a mini organ, a music box.
+ForgetMeNot is a small interactive toy that brings people closer together.
+At the touch of a button, a Raspberry Pi Pico W activates a mechanical
+music box.
 
-The toy has at least 1 sibling toy.  When started, it connects to an IRC channel. When the play button is pressed, the music box plays and passes this status on to the IRC channel. The sibling toys, which can be located anywhere in the world, recognizes the status and also play in response.  You know that someone is thinking of you at that moment :-)  
+Each toy has at least one sibling device. When powered on, it connects
+to an IRC channel. When someone presses the play button, the music box
+starts playing and sends a message to the IRC channel.
 
-When starting for the first time, or if the previous WiFi is no longer available, the toy opens a ‘Pico’ hotspot. You connect to the hotspot 192.168.4.1 and enter your WiFi access data. This data is used to connect to the Internet on subsequent starts.
+The sibling devices, which can be located anywhere in the world,
+receive the message and start playing too.
+
+**Whenever your music box starts playing, you know that someone is
+thinking of you at that very moment. :heart:**
+
+## Wi-Fi setup
+
+When started for the first time, or when the previously configured
+Wi-Fi network is repeatedly unavailable, the device creates its own
+Wi-Fi hotspot.
+
+1. Connect to the Wi-Fi hotspot `vergissmeinnicht`.
+2. Open [http://192.168.4.1](http://192.168.4.1) in your browser.
+3. Enter your Wi-Fi network name (SSID) and password.
+4. Save your settings.
+
+The Pico restarts and automatically connects to your Wi-Fi network.
+
+The Wi-Fi credentials are stored on the Pico and used to connect
+to the Internet automatically on subsequent startups.
+
+> [!NOTE]
+> The setup hotspot is an open Wi-Fi network. Only enter your
+> Wi-Fi credentials in a trusted environment.
 
 Hardware:
 - Mini barrel organ  
