@@ -29,10 +29,16 @@ The code is for the Pi Pico without built in WiFi, it needs some changes if you 
 [![Watch forgetmenot in action](https://img.youtube.com/vi/lZYdA2yhgEA/maxresdefault.jpg)](https://www.youtube.com/watch?v=lZYdA2yhgEA)  
 
 Possible future improvements:
-- A Hiscore System, those who think of you more often will be rewarded by playing longer, for example.
+- A Highscore System, those who think of you more often will be rewarded by playing longer, for example.
 - Play a beep when ready
-- Implement a visial play using LED, for example  
-  
+- Implement a visual play using LED, for example  
+
+-- new
 main_w.py is for the Pi Pico with Wi-Fi onboard. Pins stay the same.  
 
-In the picture the butten is wrongly connected to GP16 and GP17 which has to be GP17 and Ground!
+Onboard LED:  
+  Slow blinking = Wi-Fi/IRC offline, connecting or setup mode  
+  Steady light = NORMAL mode, connected to IRC and ready to play  
+  Double blinking = TEST mode, connected to IRC and ready to play. Not starting the other remote devices.  
+  Fast blinking = Motor running (in both modes)  
+  Off = Program stopped / no power  
