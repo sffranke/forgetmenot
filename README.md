@@ -33,12 +33,34 @@ Possible future improvements:
 - Play a beep when ready
 - Implement a visual play using LED, for example  
 
--- new
+-- new: push button for switching modes, potentiometer for controling motor speed  
 main_w.py is for the Pi Pico with Wi-Fi onboard. Pins stay the same.  
+
+Hardware: Motor controlled via an external motor driver connected to GP14/GP15; play button connected to GP17.
+The ESP-01S module and UART connections GP0/GP1 are no longer required.
+
+10 kOhm trimmer potentiometer:  
+End terminals connected to 3V3 (Pin 36) and GND (Pin 33), wiper connected to GP26/ADC0 (Pin 31).
+Never apply 5 V to the ADC input.
+Motor speed can be adjusted while playing; PWM frequency remains at 20 Hz.
+
+Debug push button connected between GP22 (Pin 29) and GND (Pin 28), using a normally open contact.
+Each debounced button press toggles between TEST and NORMAL mode. The last active mode is stored in debug.mode; the default is TEST.
+Holding the button down during power-up forces TEST mode. Mode switching does not require a restart and takes effect after
+the current playback has finished.
 
 Onboard LED:  
   Slow blinking = Wi-Fi/IRC offline, connecting or setup mode  
   Steady light = NORMAL mode, connected to IRC and ready to play  
-  Double blinking = TEST mode, connected to IRC and ready to play. Not starting the other remote devices.  
+  Double blinking = TEST/DEBUG mode, connected to IRC and ready to play, without controlling other devices  
   Fast blinking = Motor running (in both modes)  
   Off = Program stopped / no power  
+
+The LED is controlled exclusively by the main program, never by the motor timer callback.
+
+A music box can only play when an active IRC connection is established.
+
+Security note:  
+The Wi-Fi credential vault encryption key is derived from the Pico's unique device ID (UID).  
+The file does not contain plaintext credentials. However, without a secure element, this approach does not provide complete protection
+against attackers with physical access to the Pico.  
