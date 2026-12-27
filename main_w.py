@@ -1,4 +1,4 @@
-"""ForgetMeNot v3.6 - Raspberry Pi Pico W / Pico 2 W (integrated WIFI).
+"""ForgetMeNot v3.7 - Raspberry Pi Pico W / Pico 2 W (integrated WIFI).
 
 Hardware: Motor controlled via an external motor driver connected to
 GP14/GP15; play button connected to GP17.
@@ -199,7 +199,7 @@ def migrate_old_wifi():
                 print('Alte WLAN-Datei unvollstaendig; Setup erforderlich.')
                 return
         except Exception as err:
-            print('Migration fehlgeschlagen:', type(err).__name__)
+            print('Migration fehlgeschlagen:', repr(err))
             return
     try:
         os.remove(OLD_WIFI_FILE)
@@ -454,12 +454,13 @@ class PicoWiFi:
             addr = socket.getaddrinfo(IRC_HOST, IRC_PORT, 0, socket.SOCK_STREAM)[0][-1]
             self.sock = socket.socket()
             self.sock.settimeout(10)
+            print('TCP Ziel:', addr)
             self.sock.connect(addr)
             self.sock.setblocking(False)
             self.tcp_connected = True
             return True
         except OSError as err:
-            print('TCP-Verbindung fehlgeschlagen:', type(err).__name__)
+            print('TCP-Verbindung fehlgeschlagen:', repr(err))
             self.tcp_close()
             return False
 
@@ -484,11 +485,13 @@ class PicoWiFi:
             self.sock.settimeout(4)
             sent = self.sock.write(data)
             if sent != len(data):
+                print('TCP unvollstaendig:', sent, len(data))
                 self.tcp_close()
                 return False
             self.sock.setblocking(False)
             return True
-        except OSError:
+        except OSError as err:
+            print('TCP senden:', repr(err))
             self.tcp_close()
             return False
 
@@ -506,9 +509,13 @@ class PicoWiFi:
                 # EAGAIN/EWOULDBLOCK: im nichtblockierenden Modus keine Daten.
                 if err.args and err.args[0] in (11, 35):
                     return
+                print('TCP Empfang:', repr(err))
                 self.tcp_close()
                 return
+            if packet is None:
+                return
             if not packet:
+                print('TCP vom Server geschlossen')
                 # Gegenseite hat die Verbindung geschlossen.
                 self.tcp_close()
                 return
@@ -537,6 +544,7 @@ class IRCClient:
         self.ping_token = None
         self.pong_seen = False
         self.last_pong = now()
+        self.started = now()
         # Nur der Pico, dessen Taster den Start ausloeste, sendet
         # nach 20 s das IRC-stop. Alle Motoren besitzen einen lokalen
         # 20-s-Sicherheits-Timer (auch nach empfangenem play).
@@ -577,8 +585,10 @@ class IRCClient:
         if len(self.buf) > 2048:
             self.buf = bytearray()
             return
-        while b'\r\n' in self.buf:
+        while True:
             end = self.buf.find(b'\r\n')
+            if end < 0:
+                break
             raw = bytes(self.buf[:end])
             self.buf = self.buf[end + 2:]
             if len(self.lines) < 32:
@@ -611,6 +621,9 @@ class IRCClient:
                 continue
             parts = line.split(' ', 3)
             cmd = parts[1].upper() if line.startswith(':') and len(parts) > 1 else parts[0].upper()
+            if not self.verified and (cmd in ('NOTICE', '001', 'JOIN', 'PONG', 'ERROR') or
+                                      (cmd.isdigit() and int(cmd) >= 400)):
+                print('IRC +%d ms:' % elapsed(self.started), cmd)
             if cmd == '001':
                 self.welcomed = True
             elif cmd == '433':
@@ -632,7 +645,7 @@ class IRCClient:
                     self.verified = False
                     self.motor.stop()
             elif cmd == 'PONG':
-                if self.ping_token and line.endswith(' :' + self.ping_token):
+                if self.ping_token and line.rsplit(' ', 1)[-1] in (self.ping_token, ':' + self.ping_token):
                     self.pong_seen = True
                     self.verified = True
                     self.last_pong = now()
@@ -659,15 +672,17 @@ class IRCClient:
         return (self.verified and self.joined and self.esp.tcp_connected and self.esp.wifi_connected
                 and elapsed(self.last_pong) <= 45000)
 
-    def wait_for(self, predicate, timeout_ms):
+    def wait_for(self, predicate, timeout_ms, phase):
         started = now()
         while elapsed(started) < timeout_ms:
             self.process()
+            if self.denied or not self.esp.tcp_connected or not self.esp.wifi_connected:
+                print('IRC Abbruch:', phase, 'nach', elapsed(started), 'ms')
+                return False
             if predicate():
                 return True
-            if self.denied or not self.esp.tcp_connected or not self.esp.wifi_connected:
-                return False
             utime.sleep_ms(20)
+        print('IRC Timeout:', phase, 'nach', elapsed(started), 'ms')
         return False
 
     def probe(self):
@@ -678,7 +693,7 @@ class IRCClient:
         self.pong_seen = False
         if not self.send_line('PING :' + self.ping_token):
             return False
-        if self.wait_for(lambda: self.pong_seen, 4500):
+        if self.wait_for(lambda: self.pong_seen, 4500, 'PONG'):
             return True
         self.joined = False
         self.verified = False
@@ -696,9 +711,9 @@ class IRCClient:
         self.denied = False
         if not self.send_line('NICK ' + self.nick):
             return False
-        if not self.send_line('USER %s 0 * :ForgetMeNot' % self.nick):
+        if not self.send_line('USER fmn 0 * :ForgetMeNot'):
             return False
-        if not self.wait_for(lambda: self.welcomed or self.nickname_used, 10000):
+        if not self.wait_for(lambda: self.welcomed or self.nickname_used, 45000, 'Anmeldung 001'):
             return False
         if self.nickname_used:
             # Kollision eines Nicks (z.B. alte IRC-Verbindung noch aktiv).
@@ -707,13 +722,14 @@ class IRCClient:
                 self.nick = DEVICE_NAME[:-1] + str(candidate)
                 if not self.send_line('NICK ' + self.nick):
                     return False
-                if self.wait_for(lambda: self.welcomed or self.nickname_used, 3500) and self.welcomed:
+                if self.wait_for(lambda: self.welcomed or self.nickname_used, 10000, 'Ersatznick') and self.welcomed:
                     break
             if not self.welcomed:
                 return False
+        print('IRC Kanalbeitritt:', IRC_CHANNEL)
         if not self.send_line('JOIN %s %s' % (IRC_CHANNEL, IRC_CHANNEL_KEY)):
             return False
-        if not self.wait_for(lambda: self.joined, 10000):
+        if not self.wait_for(lambda: self.joined, 20000, 'JOIN'):
             return False
         if not self.probe():
             return False
@@ -958,7 +974,7 @@ def main():
             print('Keine WLAN-Zugangsdaten. Setup fuer', DEVICE_NAME)
             run_setup_portal(status_led)
             return
-        print('ForgetMeNot v3.6:', DEVICE_NAME)
+        print('ForgetMeNot v3.7:', DEVICE_NAME)
         print('Motorregelung:', 'Poti GP26' if MOTOR_USE_POTI else 'Festwert')
         wifi_failures = 0
         while True:
@@ -993,4 +1009,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 
